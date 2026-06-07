@@ -1,0 +1,15 @@
+{
+  "name": "mobile",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "echo \"Expo 앱은 아직 초기화되지 않았습니다\"",
+    "build": "echo \"Mobile build is not configured yet\"",
+    "lint": "echo \"Mobile lint is not configured yet\""
+  },
+  "dependencies": {
+    "@gyul-gyul/api": "workspace:*",
+    "@gyul-gyul/types": "workspace:*",
+    "@gyul-gyul/utils": "workspace:*"
+  }
+}
