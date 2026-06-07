@@ -2,7 +2,8 @@
   "extends": "@gyul-gyul/config/tsconfig/nextjs.json",
   "compilerOptions": {
     "paths": {
-      "@/*": ["./*"]
+      "@/*": ["./*"],
+      "@src/*": ["./src/*"]
     }
   },
   "include": [
