@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-#
-# pre-push 훅: push 대상 diff 에 대해 코드 품질 리뷰를 실행한다.
-# 실제 로직은 scripts/review-push-code.sh 에 있다.
-#
-# git 은 pre-push 에
-#   argv  : $1=remote name, $2=remote url
-#   stdin : "<local ref> <local sha> <remote ref> <remote sha>" 라인들
-# 을 전달한다. 둘 다 그대로 스크립트로 넘긴다 (stdin 은 상속).
-
 set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"

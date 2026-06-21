@@ -1,61 +1,33 @@
 #!/usr/bin/env bash
-#
-# review-push-code.sh
-#
-# pre-push 시점에 "push 대상 diff"를 .claude/review 기준 문서로 LLM 리뷰한다.
-# eslint 같은 스타일 검사가 아니라, review 문서 기준의 "명백한 품질 리스크"만 잡는다.
-#
-# 차단 기준:
-#   - High >= 1            → 차단
-#   - Medium 합계 >= 3     → 차단
-#   - Medium <= 2 & High 0 → 허용
-#
-# stdin: git pre-push 가 넘기는 "<local ref> <local sha> <remote ref> <remote sha>" 라인들.
-# argv : $1=remote name, $2=remote url (pre-push 규약). 사용하지 않아도 무방.
-
 set -euo pipefail
 
-# ---------------------------------------------------------------------------
-# 설정
-# ---------------------------------------------------------------------------
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
 JS_REVIEW_DOC=".claude/review/javascript-review.md"
 TS_REVIEW_DOC=".claude/review/typescript-review.md"
 
-HIGH_BLOCK_THRESHOLD=1     # High 가 이 값 이상이면 차단
-MEDIUM_BLOCK_THRESHOLD=3   # Medium 합계가 이 값 이상이면 차단
+HIGH_BLOCK_THRESHOLD=1
+MEDIUM_BLOCK_THRESHOLD=3
 
-# 리뷰에 쓸 claude CLI 인자. 모델은 CLAUDE_REVIEW_MODEL 로 덮어쓸 수 있다.
 CLAUDE_ARGS=(-p --output-format text)
 if [ -n "${CLAUDE_REVIEW_MODEL:-}" ]; then
   CLAUDE_ARGS+=(--model "$CLAUDE_REVIEW_MODEL")
 fi
 
-# ---------------------------------------------------------------------------
-# 유틸
-# ---------------------------------------------------------------------------
-err()  { printf '%s\n' "$*" >&2; }
-
+err() { printf '%s\n' "$*" >&2; }
 is_zero_sha() { [[ "$1" =~ ^0+$ ]]; }
 
-# ---------------------------------------------------------------------------
-# 1) push 대상 diff 범위(base) 계산
-# ---------------------------------------------------------------------------
 remote_base_sha=""
 local_tip=""
 
-# pre-push stdin 활용: 첫 번째 "삭제가 아닌" ref 한 건을 본다.
-# stdin 이 터미널이면(수동 실행) 건너뛴다.
+# stdin 이 터미널이면(수동 실행) 건너뛴다
 if [ ! -t 0 ]; then
   while read -r local_ref local_sha remote_ref remote_sha; do
     [ -z "${local_ref:-}" ] && continue
-    # local sha 가 all-zero = 브랜치 삭제 push → 리뷰 대상 없음
-    is_zero_sha "$local_sha" && continue
+    is_zero_sha "$local_sha" && continue  # all-zero = 브랜치 삭제 push
     local_tip="$local_sha"
-    # remote sha 가 all-zero = 신규 브랜치 첫 push → base 는 fallback 으로
-    if ! is_zero_sha "$remote_sha"; then
+    if ! is_zero_sha "$remote_sha"; then  # all-zero = 신규 브랜치 첫 push
       remote_base_sha="$remote_sha"
     fi
     break
@@ -65,7 +37,7 @@ fi
 TIP="${local_tip:-HEAD}"
 
 resolve_base() {
-  # 1순위: stdin 으로 받은 remote sha (기존 브랜치 push). 로컬에 존재할 때만.
+  # 1순위: stdin remote sha (기존 브랜치), 로컬에 존재할 때만
   if [ -n "$remote_base_sha" ] && \
      git rev-parse --verify --quiet "${remote_base_sha}^{commit}" >/dev/null 2>&1; then
     printf '%s' "$remote_base_sha"; return 0
@@ -93,13 +65,9 @@ if ! BASE="$(resolve_base)"; then
   exit 1
 fi
 
-# 세-점(...) diff = merge-base(BASE, TIP)..TIP → "이 브랜치에서 갈라진 이후의 변경"
+# BASE...TIP: merge-base 이후 이 브랜치에서 갈라진 변경만 잡는다
 RANGE="${BASE}...${TIP}"
 
-# ---------------------------------------------------------------------------
-# 2) 리뷰 대상 파일 선별
-#    포함: js/jsx/ts/tsx | 제외: 삭제 파일, 벤더/빌드 디렉터리, 코드젠 산출물
-# ---------------------------------------------------------------------------
 CHANGED_FILES=()
 while IFS= read -r line; do
   [ -n "$line" ] && CHANGED_FILES+=("$line")
@@ -125,7 +93,6 @@ if [ "${#CHANGED_FILES[@]}" -eq 0 ]; then
   exit 0
 fi
 
-# *.ts / *.tsx 포함 여부
 HAS_TS=0
 for f in "${CHANGED_FILES[@]}"; do
   case "$f" in
@@ -133,23 +100,15 @@ for f in "${CHANGED_FILES[@]}"; do
   esac
 done
 
-# 리뷰할 실제 diff 본문 (선별된 파일로만 한정)
 DIFF_CONTENT="$(git diff "$RANGE" -- "${CHANGED_FILES[@]}")"
 
-# ---------------------------------------------------------------------------
-# 3) claude CLI 확인
-# ---------------------------------------------------------------------------
 if ! command -v claude >/dev/null 2>&1; then
   err "ERROR: 'claude' CLI 를 찾을 수 없습니다. Claude Code CLI 설치/PATH 를 확인하세요."
   err "       (예: which claude). push 를 차단합니다."
   exit 1
 fi
 
-# ---------------------------------------------------------------------------
-# 4) 리뷰 프롬프트 생성 + 실행
-# ---------------------------------------------------------------------------
 build_prompt() {
-  # $1: 리뷰 라벨, $2: 리뷰 기준표 내용
   local label="$1" rubric="$2"
   cat <<PROMPT
 당신은 코드 리뷰 어시스턴트다. 아래 "리뷰 기준표"만 사용해 "변경 DIFF"를 리뷰한다.
@@ -190,14 +149,13 @@ PROMPT
 
 CLAUDE_OK=1
 run_review() {
-  # $1: 리뷰 기준표 경로, $2: 라벨. stdout 으로 claude 출력 그대로 반환.
   local doc_path="$1" label="$2"
   local rubric prompt out status
   rubric="$(cat "$doc_path")"
   prompt="$(build_prompt "$label" "$rubric")"
   CLAUDE_OK=1
   set +e
-  # DISABLE_OMC: 리뷰 서브프로세스에서 OMC 훅 간섭 제거 (있으면 적용, 없으면 무해)
+  # DISABLE_OMC: 서브프로세스에서 OMC 훅 간섭 제거
   out="$(printf '%s' "$prompt" | DISABLE_OMC=1 claude "${CLAUDE_ARGS[@]}" 2>&1)"
   status=$?
   set -e
@@ -205,7 +163,6 @@ run_review() {
   printf '%s' "$out"
 }
 
-# claude 출력에서 HIGH/MEDIUM 카운트 추출. 메타가 없으면 1 반환(파싱 실패).
 extract_counts() {
   local out="$1" h m
   printf '%s\n' "$out" | grep -qE '^REVIEW_DECISION=' || return 1
@@ -220,7 +177,6 @@ SUMMARY=()
 FULL_REPORT=""
 
 review_one() {
-  # $1: 기준표 경로, $2: 라벨
   local doc="$1" label="$2" out counts h m
   echo "▶ [$label] 리뷰 실행 중..."
   out="$(run_review "$doc" "$label")"
@@ -255,17 +211,13 @@ ${out}
 "
 }
 
-# 4-1) JS 로직 리뷰는 JS/TS 모두에 적용 → 항상 1회
+# JS 로직 규칙은 JS/TS 모두에 적용되므로 항상 1회
 review_one "$JS_REVIEW_DOC" "javascript-review"
 
-# 4-2) ts/tsx 가 있으면 TS 타입 리뷰 1회 추가
 if [ "$HAS_TS" -eq 1 ]; then
   review_one "$TS_REVIEW_DOC" "typescript-review"
 fi
 
-# ---------------------------------------------------------------------------
-# 5) 차단 판정
-# ---------------------------------------------------------------------------
 echo ""
 echo "================ 코드 리뷰 결과 요약 ================"
 for s in "${SUMMARY[@]}"; do echo "  - $s"; done
