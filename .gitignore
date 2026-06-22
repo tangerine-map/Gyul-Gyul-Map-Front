@@ -54,3 +54,6 @@ next-env.d.ts
 
 # cursor
 .cursor
+
+# claude
+.omc

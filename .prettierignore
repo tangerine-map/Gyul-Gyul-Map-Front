@@ -1,0 +1,13 @@
+node_modules
+dist
+build
+.next
+coverage
+
+# lockfiles
+pnpm-lock.yaml
+
+# codegen
+*.generated.*
+*.gen.*
+__generated__
